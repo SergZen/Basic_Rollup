@@ -9,5 +9,13 @@ publish = false
 anyhow.workspace = true
 reqwest = { workspace = true, features = ["blocking"] }
 serde_json.workspace = true
+settlement_protocol = { path = "../settlement_protocol" }
+solana-hash.workspace = true
+solana-instruction.workspace = true
 solana-keypair.workspace = true
+solana-message = { workspace = true, features = ["serde", "wincode"] }
+solana-pubkey.workspace = true
+solana-rpc-client = { version = "=4.4.1", default-features = false }
+solana-signature.workspace = true
 solana-signer.workspace = true
+solana-transaction = { workspace = true, features = ["serde", "verify", "wincode"] }

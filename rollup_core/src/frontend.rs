@@ -8,10 +8,14 @@ use solana_pubkey::Pubkey;
 use solana_signature::Signature;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::sequencer::{SequencerMessage, SubmissionError};
+use crate::{
+    sequencer::{SequencerMessage, SubmissionError},
+    settle::SettlementRequestError,
+};
 
 pub(crate) struct Frontend {
     pub sequencer: mpsc::Sender<SequencerMessage>,
+    pub settlement: Option<crate::settle::SettlementInfo>,
 }
 
 #[derive(Deserialize)]
@@ -126,8 +130,81 @@ pub(crate) async fn get_latest_blockhash(
     Ok(HttpResponse::Ok().json(json!({"blockhash": blockhash.to_string()})))
 }
 
-pub(crate) async fn health() -> HttpResponse {
-    HttpResponse::Ok().json(
-        json!({"status": "ok", "application": "sol_transfer", "settlement": "not_configured"}),
-    )
+pub(crate) async fn health(frontend: web::Data<Frontend>) -> HttpResponse {
+    match &frontend.settlement {
+        Some(info) => HttpResponse::Ok().json(json!({
+            "status": "ok",
+            "application": "sol_transfer",
+            "settlement": "configured",
+            "settlement_program": info.program,
+            "settlement_config": info.config,
+            "settlement_pool": info.pool,
+            "settlement_authority": info.authority,
+        })),
+        None => HttpResponse::Ok().json(
+            json!({"status": "ok", "application": "sol_transfer", "settlement": "not_configured"}),
+        ),
+    }
+}
+
+#[derive(Deserialize)]
+pub(crate) struct SettlementExitRequest {
+    pub wallet: String,
+}
+
+pub(crate) async fn settlement_commit(
+    frontend: web::Data<Frontend>,
+) -> actix_web::Result<HttpResponse> {
+    let (reply, response) = oneshot::channel();
+    frontend
+        .sequencer
+        .send(SequencerMessage::SettlementCommit { reply })
+        .await
+        .map_err(|_| error::ErrorServiceUnavailable("sequencer unavailable"))?;
+    match response
+        .await
+        .map_err(|_| error::ErrorServiceUnavailable("sequencer stopped"))?
+    {
+        Ok(result) => Ok(HttpResponse::Ok().json(result)),
+        Err(error) => Ok(settlement_error(error)),
+    }
+}
+
+pub(crate) async fn settlement_exit(
+    body: web::Json<SettlementExitRequest>,
+    frontend: web::Data<Frontend>,
+) -> actix_web::Result<HttpResponse> {
+    let Ok(wallet) = Pubkey::from_str(&body.wallet) else {
+        return Ok(HttpResponse::BadRequest().json(json!({"error": "invalid wallet address"})));
+    };
+    let (reply, response) = oneshot::channel();
+    frontend
+        .sequencer
+        .send(SequencerMessage::SettlementExit { wallet, reply })
+        .await
+        .map_err(|_| error::ErrorServiceUnavailable("sequencer unavailable"))?;
+    match response
+        .await
+        .map_err(|_| error::ErrorServiceUnavailable("sequencer stopped"))?
+    {
+        Ok(result) => Ok(HttpResponse::Ok().json(result)),
+        Err(error) => Ok(settlement_error(error)),
+    }
+}
+
+fn settlement_error(error: SettlementRequestError) -> HttpResponse {
+    match error {
+        SettlementRequestError::NotConfigured => {
+            HttpResponse::BadRequest().json(json!({"error": error.to_string()}))
+        }
+        SettlementRequestError::NotCommitted => {
+            HttpResponse::Conflict().json(json!({"error": error.to_string()}))
+        }
+        SettlementRequestError::AlreadyExited => {
+            HttpResponse::Conflict().json(json!({"error": error.to_string()}))
+        }
+        SettlementRequestError::Cluster(reason) => {
+            HttpResponse::ServiceUnavailable().json(json!({"error": reason}))
+        }
+    }
 }

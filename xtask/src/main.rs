@@ -1,5 +1,7 @@
 //! Project tasks, run as `cargo xtask <task>`.
 
+mod settlement;
+
 use std::{
     env, fs,
     net::TcpListener,
@@ -19,11 +21,12 @@ const USAGE: &str = "\
 Usage: cargo xtask <task>
 
 Tasks:
-  demo     Create the demo keys and genesis in demo/ and print how to run the rollup
-  verify   Format, lint and test the workspace, then run the smoke test
-  smoke    Run the real server and client on loopback and check the resulting balances
-  mainnet  Compare the rollup's Mainnet snapshot with the live cluster (needs network)
-  live     Pull an account from ROLLUP_TEST_CLUSTER_URL (default devnet; needs network)";
+  demo        Create the demo/settlement keys and genesis in demo/, and print how to run
+  verify      Format, lint and test the workspace, then run the smoke test
+  smoke       Run the real server and client on loopback and check the resulting balances
+  settlement  Prove the full settlement flow on a local validator (needs Solana CLI)
+  mainnet     Compare the rollup's Mainnet snapshot with the live cluster (needs network)
+  live        Pull an account from ROLLUP_TEST_CLUSTER_URL (default devnet; needs network)";
 
 const GENESIS_LAMPORTS: u64 = 10_000_000_000;
 const TRANSFER_LAMPORTS: u64 = 100_000_000;
@@ -35,14 +38,20 @@ fn main() -> Result<()> {
         Some("demo") => demo(),
         Some("verify") => verify(),
         Some("smoke") => smoke(),
+        Some("settlement") => settelement(),
         Some("mainnet") => ignored_test("mainnet_snapshot_is_current"),
         Some("live") => ignored_test("live_cluster_account_matches_the_rollup"),
         _ => bail!("{USAGE}"),
     }
 }
 
+fn settelement() -> Result<()> {
+    settlement::run()
+}
+
 fn verify() -> Result<()> {
     cargo(&["fmt", "--all"])?;
+    cargo(&["fmt", "--manifest-path", "settlement_program/Cargo.toml"])?;
     cargo(&[
         "clippy",
         "--workspace",
@@ -58,25 +67,40 @@ fn verify() -> Result<()> {
 }
 
 /// Creates the demo keys and genesis, then prints how to run the rollup by hand.
+/// The settlement proof uses the same key files, so both tasks share one setup.
 fn demo() -> Result<()> {
     let (payer, _) = demo_keypair("payer")?;
     let recipient = demo_keypair("recipient")?.0.pubkey();
+    let program = demo_keypair("program")?.0.pubkey();
+    let authority = demo_keypair("authority")?.0.pubkey();
     demo_genesis(&payer)?;
 
     println!(
-        "The demo keys and genesis are in demo/, which git ignores.\n\n\
+        "The demo keys and genesis are in demo/, which git ignores.\n\
+         Missing keys are created on first use:\n  \
+         payer     {}\n  \
+         recipient {}\n  \
+         program   {}\n  \
+         authority {}\n\n\
          Start the rollup:\n  \
          ROLLUP_GENESIS=demo/genesis.json cargo run -p rollup_core --locked\n\n\
          In a second terminal, pay the recipient and read its balance:\n  \
          cargo run -p rollup_client --locked -- demo/payer.json {recipient} {TRANSFER_LAMPORTS}\n  \
-         curl http://127.0.0.1:8080/get_account/{recipient}"
+         curl http://127.0.0.1:8080/get_account/{recipient}\n\n\
+         To run the settlement proof with the same keys:\n  \
+         cargo xtask settlement",
+        payer.pubkey(),
+        recipient,
+        program,
+        authority
     );
     Ok(())
 }
 
 /// The keypair in `demo/<name>.json`. It is created the first time it is asked for
 /// and reused by every later run. Git ignores the folder, so the keys stay local.
-fn demo_keypair(name: &str) -> Result<(Keypair, PathBuf)> {
+/// The settlement proof uses the same keys, so both tasks share one set.
+pub(crate) fn demo_keypair(name: &str) -> Result<(Keypair, PathBuf)> {
     let directory = workspace_root().join("demo");
     fs::create_dir_all(&directory)?;
     let file = directory.join(format!("{name}.json"));

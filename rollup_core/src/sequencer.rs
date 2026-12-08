@@ -49,7 +49,7 @@ use tokio::sync::{mpsc, oneshot};
 
 use crate::{
     rollupdb::{AccountBalance, ExecutionStatus, RollupDB, TransactionReceipt},
-    settle::SettlementStatus,
+    settle::{SettlementCommitResult, SettlementExitResult, SettlementRequestError},
 };
 
 // Solana Mainnet parameters (Solana 1.0, Agave 4.4.1). Limits that a crate exports
@@ -126,6 +126,13 @@ pub(crate) enum SequencerMessage {
         address: Pubkey,
         /// `Err` carries the reason the cluster could not be asked for the account.
         reply: oneshot::Sender<Result<Option<AccountBalance>, String>>,
+    },
+    SettlementCommit {
+        reply: oneshot::Sender<Result<SettlementCommitResult, SettlementRequestError>>,
+    },
+    SettlementExit {
+        wallet: Pubkey,
+        reply: oneshot::Sender<Result<SettlementExitResult, SettlementRequestError>>,
     },
 }
 
@@ -311,6 +318,12 @@ impl Sequencer {
                         Err(error) => Err(format!("{error:#}")),
                     };
                     let _ = reply.send(balance);
+                }
+                SequencerMessage::SettlementCommit { reply } => {
+                    let _ = reply.send(self.db.settlement_commit());
+                }
+                SequencerMessage::SettlementExit { wallet, reply } => {
+                    let _ = reply.send(self.db.settlement_exit(&wallet));
                 }
             }
         }
@@ -616,7 +629,7 @@ impl Sequencer {
             error: outcome.as_ref().err().map(ToString::to_string),
             fee: processed.fee_details().total_fee(),
             compute_units_consumed: processed.executed_units(),
-            settlement: SettlementStatus::NotConfigured,
+            settlement: self.db.settlement_status(),
             sol_transaction: BASE64_STANDARD.encode(wire_transaction),
         };
 

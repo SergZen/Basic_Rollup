@@ -3093,6 +3093,7 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
+ "settlement_protocol",
  "solana-account",
  "solana-bincode",
  "solana-clock",
@@ -3107,6 +3108,7 @@ dependencies = [
  "solana-pubkey 4.4.0",
  "solana-rent",
  "solana-rpc-client",
+ "solana-rpc-client-api",
  "solana-runtime-transaction",
  "solana-sdk-ids",
  "solana-signature",
@@ -3364,6 +3366,17 @@ checksum = "66cf8fedced2fcf12406bcb34223dffb92eaf34908ede12fed414c82b7f00b3e"
 dependencies = [
  "base16ct",
  "serde",
+]
+
+[[package]]
+name = "settlement_protocol"
+version = "0.1.0"
+dependencies = [
+ "sha2 0.11.1",
+ "solana-instruction 4.0.0",
+ "solana-pubkey 4.4.0",
+ "solana-sdk-ids",
+ "solana-system-interface",
 ]
 
 [[package]]
@@ -6219,8 +6232,16 @@ dependencies = [
  "anyhow",
  "reqwest",
  "serde_json",
+ "settlement_protocol",
+ "solana-hash",
+ "solana-instruction 4.0.0",
  "solana-keypair",
+ "solana-message",
+ "solana-pubkey 4.4.0",
+ "solana-rpc-client",
+ "solana-signature",
  "solana-signer",
+ "solana-transaction",
 ]
 
 [[package]]

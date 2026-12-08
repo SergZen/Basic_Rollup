@@ -6,12 +6,14 @@ client signs and submits transfers. No other service is required.
 
 The application is native SOL transfers: it accepts legacy, v0 and v1 transactions
 containing only System `Transfer` instructions. It is not a general
-program-execution platform. Settlement on a Solana cluster is not built: it is the
-[settlement challenge](#settlement-challenge).
+program-execution platform. Settlement on a Solana cluster is implemented; see
+[docs/settlement.md](docs/settlement.md) and the [settlement challenge](#settlement-challenge).
 
 ## Requirements
 
-- Rust 1.98.1 or newer. Nothing else: no Solana CLI and no validator.
+- Rust 1.98.1 or newer. The rollup, the genesis demo and the tests need nothing
+  else: no Solana CLI and no validator. The settlement proof additionally needs
+  the Solana CLI; see [Run settlement](#run-settlement).
 
 ## Run
 
@@ -21,8 +23,9 @@ Run every command from the project folder:
 cd Basic_Rollup
 ```
 
-Create the demo keys and a genesis file that funds the payer. They are saved in
-`demo/`, which git ignores, and are reused by every later run and by the test tasks:
+Create the demo keys and a genesis file that funds the payer. It also creates the
+settlement keys (`program.json`, `authority.json`). Everything is saved in
+`demo/`, which git ignores, and is reused by every later run and by the test tasks:
 
 ```sh
 cargo xtask demo
@@ -78,12 +81,105 @@ a balance query touches it:
 ROLLUP_CLUSTER_URL=https://api.devnet.solana.com cargo run -p rollup_core --locked
 ```
 
-An account is pulled once. From then on the rollup reads and changes only its own
-copy, so later changes on the cluster are not seen. With a cluster configured,
-`ROLLUP_GENESIS` is optional, and a genesis account takes precedence over the
-cluster's copy. Nothing is written back to the cluster and nothing locks the
-account there: until settlement exists, the same lamports can still be spent on the
+Without settlement, an account is pulled once. From then on the rollup reads and
+changes only its own copy, so later changes on the cluster are not seen. With a
+cluster configured, `ROLLUP_GENESIS` is optional, and a genesis account takes
+precedence over the cluster's copy. Nothing is written back to the cluster and
+nothing locks the account there, so the same lamports can still be spent on the
 cluster.
+
+## Run settlement
+
+The genesis demo above does not use settlement. Settlement is opt-in: the rollup
+uses it only when `ROLLUP_SETTLEMENT_PROGRAM` and `ROLLUP_SETTLEMENT_AUTHORITY`
+are set, and it refuses `ROLLUP_GENESIS` at the same time because genesis
+balances are not backed by the on-chain pool.
+
+### How it works
+
+Each wallet has a ledger PDA owned by the program. `Deposit` moves lamports from
+the wallet into a shared pool and records them in the ledger. The rollup uses the
+ledger's `committed` amount as the wallet's balance. `Commit` (signed by the
+sequencer authority) writes the new absolute balance; `Exit` pays it from the
+pool, returns the ledger rent and closes the ledger. The program keeps
+`sum(committed) == config.total_committed <= pool lamports`. It is written with
+Anchor 1.2.2: Anchor discriminators, account validation, `init`/`init_if_needed`
+and `close` do the boilerplate, and `Initialize` creates `config` and `pool` in
+one instruction. The sequencer is trusted and proofs are out of scope;
+[docs/settlement.md](docs/settlement.md) has the full design and its limits.
+
+### Prerequisites
+
+The settlement proof needs the Solana CLI in addition to Rust. It provides
+`cargo build-sbf`, `solana-test-validator` and `solana program deploy`:
+
+```sh
+solana --version
+```
+
+If the command is missing, install the Agave CLI and add it to `PATH`:
+
+```sh
+sh -c "$(curl -sSfL https://release.anza.xyz/stable/install)"
+export PATH="$HOME/.local/share/solana/install/active_release/bin:$PATH"
+```
+
+### One command
+
+From the project folder:
+
+```sh
+cargo xtask settlement
+```
+
+It prints an `==>` line before every long action, so the command never looks
+hung. It builds the workspace and `settlement_program`, starts a throwaway local
+validator, deploys and initializes the program, deposits 2 SOL for wallet A and
+1 SOL for wallet B, and starts `rollup_core` with:
+
+- `ROLLUP_CLUSTER_URL` pointing at the validator,
+- `ROLLUP_SETTLEMENT_PROGRAM` set to the deployed program id,
+- `ROLLUP_SETTLEMENT_AUTHORITY` set to the sequencer keypair,
+- no `ROLLUP_GENESIS`.
+
+The proof uses the gitignored keys in `demo/`: `payer.json` is wallet A,
+`recipient.json` is wallet B, `program.json` is the program id and
+`authority.json` is the sequencer and deploy key. Every file is created on first
+use, so a fresh checkout needs no committed keys. `cargo xtask demo` creates the
+same set, which means both tasks share one local identity. The validator ledger
+is throwaway, so the program is deployed and initialized on every run; the key
+files, program id and authority stay the same across local runs.
+
+Then it uses the real `rollup_client` to send 0.5 SOL from A to B, commits the
+result, exits B first and A second, and checks the exact cluster balances, fees
+and rent after every step. It also checks what the program refuses: an
+unauthorized commit or exit, an exit for a wallet with no ledger, an exit
+without a commit, and a commit larger than the pool. Those refusals are the
+expected result: the proof passes only when every negative case is rejected. The
+rollup and the validator are stopped at the end.
+
+When it succeeds it prints `Settlement proof passed.` followed by the exact
+balances and the report path. The numbers and the outcome are also in
+`target/verification/settlement/result.json`; `server.log` and `validator.log`
+are next to it.
+
+### Running the server against a prepared program
+
+Once a program is deployed, initialized and funded by deposits, start the
+rollup without a genesis file:
+
+```sh
+ROLLUP_CLUSTER_URL=http://127.0.0.1:8899 \
+ROLLUP_SETTLEMENT_PROGRAM=<program-id> \
+ROLLUP_SETTLEMENT_AUTHORITY=/path/to/authority.json \
+cargo run -p rollup_core --locked
+```
+
+`GET /` then reports `"settlement": "configured"`, and transaction receipts do
+too. A wallet's rollup balance is the `committed` amount in its ledger PDA. A
+wallet with no ledger can receive in the rollup but cannot pay. This repository
+has no separate command for `Initialize` or `Deposit`; the proof task is the
+supported end-to-end setup.
 
 ## Run the tests
 
@@ -101,12 +197,22 @@ cargo xtask verify
 It needs no Solana CLI and no network. It ends with `Smoke test passed`. The smoke
 test takes its keys from `demo/` and creates the ones that are missing.
 
+The settlement program has its own LiteSVM instruction tests. They build the SBF
+binary, load it into LiteSVM and send each Anchor instruction, so they need
+`cargo build-sbf` from the Solana CLI but no validator:
+
+```sh
+cargo test --manifest-path settlement_program/Cargo.toml
+```
+
 The parts can be run on their own:
 
 | Command | What it does | Needs |
 | --- | --- | --- |
 | `cargo test --workspace --locked` | The tests alone | Nothing else |
+| `cargo test --manifest-path settlement_program/Cargo.toml` | LiteSVM tests for every settlement instruction, including the refusal cases | Solana CLI (`cargo build-sbf`) |
 | `cargo xtask smoke` | Runs the real server and client: two identical transfers, exact balances, clean shutdown. Report in `target/verification/cli/` | Nothing else |
+| `cargo xtask settlement` | Builds and proves the whole settlement flow on a local validator. Report in `target/verification/settlement/` | Solana CLI |
 | `cargo xtask mainnet` | Compares the rent rate and the inactive features in `sequencer.rs` with Mainnet | Network |
 | `cargo xtask live` | Starts the rollup on a real cluster and checks that a pulled account matches it. `ROLLUP_TEST_CLUSTER_URL` selects the cluster, default devnet | Network |
 
@@ -175,14 +281,16 @@ with Mainnet and fails when either has changed.
 - No ComputeBudget program. Legacy and v0 transactions run with the default limits;
   v1 states its own.
 - Fees are removed from the paying account without being burned or paid to a leader.
-- No settlement. Receipts report `settlement: "not_configured"`.
+- When settlement is not configured, receipts report `settlement: "not_configured"` and
+  the rollup behaves exactly as before.
 
 ## Settlement challenge
 
-Settlement is left open as an exercise: design and build the on-chain program and
-the rollup code that commit lamports on the cluster and let a wallet leave with its
-rollup balance. The task, the cluster rules to build on and the decisions to make
-are in [docs/settlement-challenge.md](docs/settlement-challenge.md).
+Settlement is implemented. See [Run settlement](#run-settlement) for the exact
+commands. The on-chain program, the rollup integration, the
+`cargo xtask settlement` proof and the answers to the nine decisions are in
+[docs/settlement.md](docs/settlement.md). The original task description is in
+[docs/settlement-challenge.md](docs/settlement-challenge.md).
 
 ## HTTP API
 
